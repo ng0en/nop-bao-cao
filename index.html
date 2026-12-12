@@ -381,7 +381,8 @@ async function claudeGrade(sub, settings) {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
     body: JSON.stringify({
-      model: lsGet("nopbai-model", "claude-sonnet-5-5"), max_tokens: 1500,
+      model: lsGet("nopbai-model", "claude-sonnet-5-5"), max_tokens: 8000,
+      system: "Bạn chấm bài và chỉ trả lời bằng đúng một đối tượng JSON hợp lệ, không thêm chữ nào khác, không dùng khối ```.",
       messages: [{ role: "user", content: [
         { type: "document", source: { type: "base64", media_type: "application/pdf", data } },
         { type: "text", text: gradingPrompt(sub.week, settings) }] }]
@@ -389,15 +390,31 @@ async function claudeGrade(sub, settings) {
   }).catch(() => { throw new Error("Không gọi được Claude (mạng, hoặc trang đang mở ở nơi chặn kết nối ra ngoài)."); });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(j.error?.message || `Claude trả lỗi ${res.status}`);
-  const text = (j.content || []).filter(c => c.type === "text").map(c => c.text).join("");
-  const m = text.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error("Claude không trả về kết quả đúng dạng.");
-  const r = JSON.parse(m[0]);
-  const loi = (r.loi_chinh_ta || []).slice(0, 12);
+  const r = parseGrade(j);
+  const loi = (Array.isArray(r.loi_chinh_ta) ? r.loi_chinh_ta : []).slice(0, 12);
   return {
     content: q25(r.noi_dung, 7), present: q25(r.trinh_bay, 3),
     comment: [r.nhan_xet_noi_dung, r.nhan_xet_trinh_bay, loi.length ? "Chính tả: " + loi.join("; ") : ""].filter(Boolean).join("\n")
   };
+}
+// Lấy kết quả chấm từ câu trả lời của Claude; nếu không được thì báo rõ lý do để dễ sửa
+function parseGrade(j) {
+  const blocks = j.content || [];
+  const text = blocks.filter(c => c.type === "text").map(c => c.text).join("\n").replace(/```(?:json)?/gi, "").trim();
+  const toNum = v => typeof v === "number" ? v : parseFloat(String(v ?? "").replace(",", "."));
+  const tryObj = str => { try { const o = JSON.parse(str); return o && typeof o === "object" ? o : null; } catch (e) { return null; } };
+  let r = null;
+  const a = text.indexOf("{"), b = text.lastIndexOf("}");
+  if (a >= 0 && b > a) r = tryObj(text.slice(a, b + 1)) || tryObj(text.slice(a, b + 1).replace(/,\s*([}\]])/g, "$1"));
+  if (!r) { // dự phòng: tự tìm số điểm trong câu trả lời
+    const nd = text.match(/noi_dung"?\s*[:=]\s*([\d.,]+)/i), tb = text.match(/trinh_bay"?\s*[:=]\s*([\d.,]+)/i);
+    if (nd && tb) r = { noi_dung: nd[1], trinh_bay: tb[1], nhan_xet_noi_dung: "", nhan_xet_trinh_bay: "" };
+  }
+  if (r && Number.isFinite(toNum(r.noi_dung)) && Number.isFinite(toNum(r.trinh_bay))) { r.noi_dung = toNum(r.noi_dung); r.trinh_bay = toNum(r.trinh_bay); return r; }
+  const why = j.stop_reason === "max_tokens" ? "câu trả lời bị cắt vì quá dài"
+    : j.stop_reason === "refusal" ? "Claude từ chối chấm bài này"
+    : !text ? `không có chữ nào (các phần trả về: ${blocks.map(c => c.type).join(", ") || "trống"})` : "không đúng dạng JSON";
+  throw new Error(`Claude trả lời nhưng ${why}. Lý do dừng: ${j.stop_reason || "?"}.${text ? " Trả lời: \u201c" + text.slice(0, 160) + "\u201d" : ""}`);
 }
 
 /* ---------- tiện ích ---------- */
