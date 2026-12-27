@@ -204,6 +204,9 @@ details summary{cursor:pointer;font-weight:600}
   <!-- ============ GIẢNG VIÊN ============ -->
   <section class="panel" id="teacherArea" hidden>
     <div class="panel-head"><h2>Chấm bài</h2><span class="muted small" id="tSub"></span></div>
+    <div class="row" id="tClass"></div>
+    <div class="toolbar" id="tAll"></div>
+    <div id="tAllReport"></div>
     <nav class="tabs" id="tTabs" role="tablist"></nav>
     <div id="tBody" style="display:flex;flex-direction:column;gap:12px"></div>
   </section>
@@ -279,13 +282,16 @@ const normId = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const clean = s => String(s || "").trim().replace(/\s+/g, " ");
 const fold = s => clean(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase();
 const normGroup = s => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/^\s*(NHOM|N)\s*(?=[A-Z0-9])/, "").replace(/[^A-Z0-9]/g, "").slice(0, 6);
-const subId = (g, w) => `N${g}_${wkStr(w)}`;
+const pre = c => c ? c + "_" : "";
+const subId = (g, w, c = state.cls) => `${pre(c)}N${g}_${wkStr(w)}`;
+const pdfPath = (g, w, c = state.cls) => `bao-cao/${c ? c + "/" : ""}Nhom-${g}/Bai-${wkStr(w)}.pdf`;
+const newClassId = () => { const d = new Date(Date.now() + TZ); return "L" + String(d.getUTCFullYear()).slice(2) + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + "-" + Math.random().toString(36).slice(2, 5).toUpperCase(); };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /* ---------- cách tính điểm ---------- */
 const DEFAULT_SETTINGS = () => ({
-  course: "Nộp báo cáo thực hành", latePerDay: 10, cap: true, dupThreshold: 50,
+  course: "Nộp báo cáo thực hành", latePerDay: 10, cap: true, dupThreshold: 50, classId: "", classes: [],
   weeks: Array.from({ length: N }, (_, i) => ({ title: `Bài ${i + 1}`, deadline: null, guide: "" }))
 });
 function lateDays(sub, deadline) {
@@ -461,14 +467,16 @@ function makePdf(lines) {
 }
 
 /* ---------- lưu trữ: chế độ thử ---------- */
+// Mỗi lớp có mã riêng (classId). Lớp đầu tiên (trước khi có chức năng này) có mã rỗng "".
+// Mã tài liệu: <mã lớp>_<...>; file: bao-cao/<mã lớp>/Nhom-x/Bai-0y.pdf. Lớp cũ giữ nguyên, chỉ không nhận bài nữa.
 const Demo = {
-  key: "nopbai-demo-v3", mem: null, files: new Map(), subs: [], idb: null,
+  key: "nopbai-demo-v4", mem: null, files: new Map(), subs: [], idb: null,
   read() { if (!this.mem) { try { this.mem = JSON.parse(localStorage.getItem(this.key)); } catch (e) {} } return this.mem; },
   write() { try { localStorage.setItem(this.key, JSON.stringify(this.mem)); } catch (e) {} this.emit(); },
   emit() { this.subs.forEach(f => f()); },
   async openIdb() {
     try {
-      this.idb = await new Promise((ok, no) => { const r = indexedDB.open("nopbai-demo-files-v2", 1); r.onupgradeneeded = () => r.result.createObjectStore("pdf"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+      this.idb = await new Promise((ok, no) => { const r = indexedDB.open("nopbai-demo-files-v4", 1); r.onupgradeneeded = () => r.result.createObjectStore("pdf"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
     } catch (e) { this.idb = null; }
   },
   async putFile(id, blob) {
@@ -483,53 +491,60 @@ const Demo = {
   async delFile(id) { this.files.delete(id); if (this.idb) try { this.idb.transaction("pdf", "readwrite").objectStore("pdf").delete(id); } catch (e) {} },
   async init() {
     await this.openIdb();
-    if (!this.read()) { this.mem = { settings: DEFAULT_SETTINGS(), roster: {}, subs: {}, texts: {}, grades: {}, bonus: {} }; await this.seed(); this.write(); }
+    if (!this.read()) { this.mem = { settings: DEFAULT_SETTINGS(), roster: {}, subs: {}, texts: {}, grades: {}, bonus: {}, arch: {} }; await this.seed(); this.write(); }
     window.addEventListener("storage", e => { if (e.key === this.key) { this.mem = null; this.emit(); } });
   },
   async seed() {
     const s = this.mem.settings, today = dayStart(Date.now());
-    s.course = "Thực hành Hoá vô cơ (ví dụ)";
+    s.course = "Thực hành Hoá vô cơ (ví dụ)"; s.classId = ""; s.classes = [{ id: "", name: s.course }];
     const titles = ["Kim loại kiềm và kiềm thổ", "Nhôm và hợp chất", "Nhóm halogen", "Oxygen và sulfur", "Nitrogen và phosphorus", "Sắt và hợp chất", "Đồng, kẽm và hợp chất", "Phức chất"];
     s.weeks = titles.map((t, i) => ({ title: `Bài ${i + 1}: ${t}`, deadline: today + (i - 2) * 7 * DAY + 23 * HOUR + 59 * 60000, guide: i === 0 ? "Hiện tượng Na, K tác dụng với nước (nóng chảy thành giọt tròn, chạy trên mặt nước, có khí); Mg tác dụng với nước nóng; phenolphthalein hoá hồng." : "" }));
     [["4601104001", "Nguyễn Văn An", "1"], ["4601104002", "Lê Thị Bình", "1"], ["4601104003", "Phạm Quốc Cường", "2"], ["4601104004", "Đỗ Thị Mai", "2"], ["4601104005", "Trần Gia Huy", "3"], ["4601104006", "Võ Minh Khoa", "3"]]
-      .forEach(([m, n, g]) => this.mem.roster[m] = { name: n + " (ví dụ)", lop: "K48 Hoá (ví dụ)", group: g });
+      .forEach(([m, n, g]) => this.mem.roster[m] = { mssv: m, name: n + " (ví dụ)", lop: "K48 Hoá (ví dụ)", group: g, cls: "" });
     const d1 = s.weeks[0].deadline;
     const A = ["BAO CAO BAI 1 - KIM LOAI KIEM VA KIEM THO (vi du)", "Thi nghiem 1: Natri tac dung voi nuoc", "Hien tuong: mau natri nong chay thanh giot tron mau trang bac,", "chay nhanh tren mat nuoc, co khi khong mau thoat ra, dung dich", "sau phan ung lam phenolphthalein chuyen sang mau hong.", "Giai thich: natri la kim loai rat manh, khu nuoc giai phong hydrogen,", "phan ung toa nhieu nhiet lam natri nong chay; NaOH tao thanh lam", "dung dich co moi truong base nen phenolphthalein hoa hong.", "2Na + 2H2O -> 2NaOH + H2", "Thi nghiem 2: Magnesium tac dung voi nuoc nong", "Hien tuong: o nhiet do thuong gan nhu khong thay hien tuong, khi dun", "nong thay bot khi nho bam tren be mat magnesium va dung dich hong nhat.", "Giai thich: lop Mg(OH)2 it tan phu len be mat lam phan ung cham,", "nhiet do cao lam Mg(OH)2 tan nhieu hon nen phan ung xay ra ro hon.", "Mg + 2H2O -> Mg(OH)2 + H2"];
     const B = A.map((l, i) => i === 0 ? "BAO CAO BAI 1 (vi du) - NHOM 2" : l.replace("rat manh", "hoat dong rat manh"));
     const C = ["BAO CAO BAI 1 (vi du) - NHOM 3", "1. Natri voi nuoc", "Khi tha mau Na vao chau nuoc co vai giot phenolphthalein, mau Na vo", "thanh hat nho, xoay tron va troi tren mat nuoc vi Na nhe hon nuoc.", "Nghe tieng xeo xeo va thay khi bay ra. Nuoc tu khong mau thanh hong", "do co ion OH- sinh ra. Phan ung toa nhiet manh lam kim loai nong chay.", "2Na + 2H2O -> 2NaOH + H2", "2. Magnesium voi nuoc", "Ngam day Mg vao nuoc lanh: khong co bot khi do Mg co lop oxide va", "hydroxide bao ve. Dun soi: bot khi xuat hien deu hon, quanh day Mg", "dung dich ung hong vi Mg(OH)2 tan mot phan tao moi truong kiem yeu.", "Mg + 2H2O -> Mg(OH)2 + H2", "Ket luan: Na hoat dong manh hon Mg, phu hop vi tri trong bang tuan hoan."];
     const add = async (group, week, t, lines, by) => {
-      const id = subId(group, week), blob = makePdf(lines);
+      const id = subId(group, week, ""), blob = makePdf(lines);
       await this.putFile(id, blob);
-      this.mem.subs[id] = { group, week, wk: wkStr(week), path: `bao-cao/Nhom-${group}/Bai-${wkStr(week)}.pdf`, size: blob.size, fileName: `baocao_bai${week}.pdf`, textLen: lines.join("\n").length, submittedAt: t, by, byName: this.mem.roster[by].name };
+      this.mem.subs[id] = { group, week, wk: wkStr(week), cls: "", path: pdfPath(group, week, ""), size: blob.size, fileName: `baocao_bai${week}.pdf`, textLen: lines.join("\n").length, submittedAt: t, by, byName: this.mem.roster[by].name };
       this.mem.texts[id] = lines.join("\n");
     };
     await add("1", 1, d1 - DAY - 3 * HOUR, A, "4601104001");
     await add("2", 1, d1 - 5 * HOUR, B, "4601104004");
     await add("3", 1, d1 + 36 * HOUR, C, "4601104005");
     await add("1", 2, s.weeks[1].deadline - 2 * DAY, ["BAO CAO BAI 2 - NHOM (vi du)", "Hien tuong: nhom tan trong dung dich NaOH, co khi thoat ra.", "2Al + 2NaOH + 6H2O -> 2Na[Al(OH)4] + 3H2"], "4601104002");
-    this.mem.bonus = { "01": { "4601104001": 2 }, "03": { "4601104003": 1 } };
-    this.mem.grades[subId("1", 1)] = { content: 6.25, present: 2.5, comment: "Giải thích đúng, thiếu điều kiện đun nóng ở thí nghiệm 2. (ví dụ)", by: "GV", at: Date.now() };
+    this.mem.bonus = { "W01": { "4601104001": 2 }, "W03": { "4601104003": 1 } };
+    this.mem.grades[subId("1", 1, "")] = { content: 6.25, present: 2.5, comment: "Giải thích đúng, thiếu điều kiện đun nóng ở thí nghiệm 2. (ví dụ)", by: "GV", at: Date.now() };
   },
   subscribe(f) { this.subs.push(f); f(); },
   async getSettings() { return this.read().settings; },
   async saveSettings(s) { this.read().settings = s; this.write(); },
-  async lookup(mssv) { return this.read().roster[mssv] || null; },
-  async getGroup(g) { return Object.entries(this.read().roster).filter(([, r]) => r.group === g).map(([mssv, r]) => ({ mssv, name: r.name })); },
-  async getRoster() { return Object.entries(this.read().roster).map(([mssv, r]) => ({ mssv, ...r })); },
-  async setRoster(list) { const db = this.read(); db.roster = {}; list.forEach(r => db.roster[r.mssv] = { name: r.name, lop: r.lop || "", group: r.group || "" }); this.write(); },
+  async getArch(c) { return (this.read().arch || {})[c || "legacy"] || null; },
+  async saveArch(c, s) { const db = this.read(); db.arch = db.arch || {}; db.arch[c || "legacy"] = s; this.write(); },
+  async lookup(mssv) { return this.read().roster[pre(state.cls) + mssv] || null; },
+  async getGroup(g) { return Object.values(this.read().roster).filter(r => (r.cls || "") === state.cls && r.group === g).map(r => ({ mssv: r.mssv, name: r.name })); },
+  async getRoster(c) { return Object.entries(this.read().roster).map(([id, r]) => ({ mssv: r.mssv || id, ...r })).filter(r => (r.cls || "") === c); },
+  async setRoster(list) {
+    const db = this.read(), c = state.cls;
+    Object.keys(db.roster).forEach(k => { if ((db.roster[k].cls || "") === c) delete db.roster[k]; });
+    list.forEach(r => db.roster[pre(c) + r.mssv] = { mssv: r.mssv, name: r.name, lop: r.lop || "", group: r.group || "", cls: c });
+    this.write();
+  },
   async getSub(g, w) { const id = subId(g, w), s = this.read().subs[id]; return s ? { id, ...s } : null; },
   async submit(r) {
     const db = this.read(), id = subId(r.group, r.week);
     if (db.subs[id]) throw Object.assign(new Error(`Nhóm ${r.group} đã nộp bài ${r.week} rồi.`), { user: true });
     await this.putFile(id, r.file);
-    db.subs[id] = { group: r.group, week: r.week, wk: wkStr(r.week), path: `bao-cao/Nhom-${r.group}/Bai-${wkStr(r.week)}.pdf`, size: r.file.size, fileName: r.file.name.slice(0, 120), textLen: r.text.length, submittedAt: Date.now(), by: r.by, byName: r.byName };
+    db.subs[id] = { group: r.group, week: r.week, wk: wkStr(r.week), cls: state.cls, path: pdfPath(r.group, r.week), size: r.file.size, fileName: r.file.name.slice(0, 120), textLen: r.text.length, submittedAt: Date.now(), by: r.by, byName: r.byName };
     db.texts[id] = r.text; this.write();
     return { id, ...db.subs[id] };
   },
-  allSubs() { return Object.entries(this.read().subs).map(([id, s]) => ({ id, ...s })); },
+  allSubs() { return Object.entries(this.read().subs).map(([id, s]) => ({ id, ...s })).filter(s => (s.cls || "") === state.view); },
   allGrades() { return { ...this.read().grades }; },
-  allBonus() { return this.read().bonus || {}; },
-  async setBonus(wk, mssv, n) { const db = this.read(); db.bonus = db.bonus || {}; db.bonus[wk] = { ...(db.bonus[wk] || {}), [mssv]: n }; this.write(); },
+  allBonus() { return bonusForView(this.read().bonus || {}); },
+  async setBonus(wk, mssv, n) { const db = this.read(), k = pre(state.view) + "W" + wk; db.bonus = db.bonus || {}; db.bonus[k] = { ...(db.bonus[k] || {}), [mssv]: n }; this.write(); },
   async getText(id) { return this.read().texts[id] || ""; },
   async getPdf(sub) { const b = await this.getFile(sub.id); if (!b) throw new Error("Không tìm thấy file trên trình duyệt này."); return b; },
   async getUrl(sub) { return URL.createObjectURL(await this.getPdf(sub)); },
@@ -537,6 +552,12 @@ const Demo = {
   async reopen(sub) { const db = this.read(); delete db.subs[sub.id]; delete db.texts[sub.id]; delete db.grades[sub.id]; await this.delFile(sub.id); this.write(); },
   async signIn() { setRole("admin", "chế độ thử"); }, async signOut() { setRole(null, null); }
 };
+// Điểm cộng: tài liệu "W01" (lớp đầu tiên) hoặc "<mã lớp>_W01"; chỉ lấy của lớp đang xem
+function bonusForView(raw) {
+  const out = {}, p = pre(state.view);
+  Object.entries(raw).forEach(([id, v]) => { const m = id.startsWith(p) && id.slice(p.length).match(/^W(\d\d)$/); if (m) out[m[1]] = v; });
+  return out;
+}
 
 /* ---------- lưu trữ: Firebase ---------- */
 const FB = {
@@ -553,36 +574,39 @@ const FB = {
       if (!CONFIG.adminEmails.includes(u.email)) return setRole("none", u.email);
       this.unsub.push(this.fs.collection("submissions").onSnapshot(s => { this.cache.subs = s.docs.map(d => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) })); this.emit(); }, e => toast("Không đọc được bài nộp: " + e.message)));
       this.unsub.push(this.fs.collection("grades").onSnapshot(s => { const g = {}; s.docs.forEach(d => g[d.id] = d.data()); this.cache.grades = g; this.emit(); }));
-      this.unsub.push(this.fs.collection("bonus").onSnapshot(s => { const b = {}; s.docs.forEach(d => b[d.id.replace(/^W/, "")] = d.data()); this.cache.bonus = b; this.emit(); }));
+      this.unsub.push(this.fs.collection("bonus").onSnapshot(s => { const b = {}; s.docs.forEach(d => b[d.id] = d.data()); this.cache.bonus = b; this.emit(); }));
       setRole("admin", u.email);
     });
   },
   subs: [], emit() { this.subs.forEach(f => f()); }, subscribe(f) { this.subs.push(f); f(); },
   async getSettings() { const s = await this.fs.collection("config").doc("settings").get(); return s.exists ? { ...DEFAULT_SETTINGS(), ...s.data() } : DEFAULT_SETTINGS(); },
   async saveSettings(s) { await this.fs.collection("config").doc("settings").set(s); },
-  async lookup(mssv) { const s = await this.fs.collection("roster").doc(mssv).get(); return s.exists ? s.data() : null; },
-  async getGroup(g) { const s = await this.fs.collection("groups").doc(g).get(); return s.exists ? (s.data().members || []) : []; },
-  async getRoster() { const s = await this.fs.collection("roster").get(); return s.docs.map(d => ({ mssv: d.id, ...d.data() })); },
+  async getArch(c) { const s = await this.fs.collection("config").doc("arch_" + (c || "legacy")).get(); return s.exists ? s.data() : null; },
+  async saveArch(c, s) { await this.fs.collection("config").doc("arch_" + (c || "legacy")).set(s); },
+  async lookup(mssv) { const s = await this.fs.collection("roster").doc(pre(state.cls) + mssv).get(); return s.exists ? s.data() : null; },
+  async getGroup(g) { const s = await this.fs.collection("groups").doc(pre(state.cls) + g).get(); return s.exists ? (s.data().members || []) : []; },
+  async getRoster(c) { const s = await this.fs.collection("roster").get(); return s.docs.map(d => ({ mssv: d.data().mssv || d.id, ...d.data(), _id: d.id })).filter(r => (r.cls || "") === c); },
   async setRoster(list) {
-    const old = await this.getRoster(), keep = new Set(list.map(r => r.mssv));
+    const c = state.cls, old = await this.getRoster(c), keep = new Set(list.map(r => pre(c) + r.mssv));
     const groups = {}; list.forEach(r => { if (r.group) (groups[r.group] = groups[r.group] || []).push({ mssv: r.mssv, name: r.name }); });
-    const oldG = (await this.fs.collection("groups").get()).docs.map(d => d.id);
+    const oldG = (await this.fs.collection("groups").get()).docs.filter(d => (d.data().cls || "") === c).map(d => d.id);
+    const newG = new Set(Object.keys(groups).map(g => pre(c) + g));
     const ops = [
-      ...list.map(r => b => b.set(this.fs.collection("roster").doc(r.mssv), { name: r.name, lop: r.lop || "", group: r.group || "" })),
-      ...old.filter(r => !keep.has(r.mssv)).map(r => b => b.delete(this.fs.collection("roster").doc(r.mssv))),
-      ...Object.entries(groups).map(([g, m]) => b => b.set(this.fs.collection("groups").doc(g), { members: m })),
-      ...oldG.filter(g => !groups[g]).map(g => b => b.delete(this.fs.collection("groups").doc(g)))];
+      ...list.map(r => b => b.set(this.fs.collection("roster").doc(pre(c) + r.mssv), { mssv: r.mssv, name: r.name, lop: r.lop || "", group: r.group || "", cls: c })),
+      ...old.filter(r => !keep.has(r._id)).map(r => b => b.delete(this.fs.collection("roster").doc(r._id))),
+      ...Object.entries(groups).map(([g, m]) => b => b.set(this.fs.collection("groups").doc(pre(c) + g), { members: m, cls: c })),
+      ...oldG.filter(id => !newG.has(id)).map(id => b => b.delete(this.fs.collection("groups").doc(id)))];
     for (let i = 0; i < ops.length; i += 400) { const b = this.fs.batch(); ops.slice(i, i + 400).forEach(f => f(b)); await b.commit(); }
   },
   async getSub(g, w) { const s = await this.fs.collection("submissions").doc(subId(g, w)).get(); return s.exists ? { id: s.id, ...s.data() } : null; },
   async submit(r, onProgress) {
-    const id = subId(r.group, r.week), path = `bao-cao/Nhom-${r.group}/Bai-${wkStr(r.week)}.pdf`;
+    const id = subId(r.group, r.week), path = pdfPath(r.group, r.week);
     try {
       const task = this.st.ref(path).put(r.file, { contentType: "application/pdf" });
       task.on("state_changed", s => onProgress && onProgress(Math.round(100 * s.bytesTransferred / s.totalBytes)));
       await task;
       const b = this.fs.batch();
-      const doc = { group: r.group, week: r.week, wk: wkStr(r.week), path, size: r.file.size, fileName: r.file.name.slice(0, 120), textLen: r.text.length, submittedAt: firebase.firestore.FieldValue.serverTimestamp(), by: r.by, byName: r.byName };
+      const doc = { group: r.group, week: r.week, wk: wkStr(r.week), cls: state.cls, path, size: r.file.size, fileName: r.file.name.slice(0, 120), textLen: r.text.length, submittedAt: firebase.firestore.FieldValue.serverTimestamp(), by: r.by, byName: r.byName };
       b.set(this.fs.collection("submissions").doc(id), doc);
       b.set(this.fs.collection("texts").doc(id), { text: r.text.slice(0, 300000) });
       await b.commit();
@@ -592,10 +616,10 @@ const FB = {
       throw e;
     }
   },
-  allSubs() { return this.cache.subs; },
+  allSubs() { return this.cache.subs.filter(s => (s.cls || "") === state.view); },
   allGrades() { return this.cache.grades; },
-  allBonus() { return this.cache.bonus; },
-  async setBonus(wk, mssv, n) { await this.fs.collection("bonus").doc("W" + wk).set({ [mssv]: n }, { merge: true }); },
+  allBonus() { return bonusForView(this.cache.bonus); },
+  async setBonus(wk, mssv, n) { await this.fs.collection("bonus").doc(pre(state.view) + "W" + wk).set({ [mssv]: n }, { merge: true }); },
   async getText(id) { const s = await this.fs.collection("texts").doc(id).get(); return s.exists ? s.data().text : ""; },
   // Đường dẫn xem file: mở trực tiếp được, không cần CORS
   async getUrl(sub) {
@@ -623,21 +647,22 @@ const FB = {
 };
 
 const store = CONFIG.firebase ? FB : Demo;
-const state = { settings: DEFAULT_SETTINGS(), role: null, email: null, roster: [], tab: 1, dup: {}, texts: {}, report: null, busy: false };
+const state = { settings: DEFAULT_SETTINGS(), recv: DEFAULT_SETTINGS(), cls: "", view: "", role: null, email: null, roster: [], tab: 1, dup: {}, texts: {}, report: null, busy: false, all: {} };
+const classesOf = s => (s.classes && s.classes.length) ? s.classes : [{ id: s.classId || "", name: s.course || "Lớp đầu tiên" }];
 const isAdmin = () => state.role === "admin";
 const plain = n => String(n || "").replace(/\s*\(ví dụ\)$/, "");
 const given = n => plain(n).split(" ").pop();
 
 /* ================= SINH VIÊN ================= */
 function weekStatus(w, now = Date.now()) {
-  const d = state.settings.weeks[w - 1]?.deadline;
+  const d = state.recv.weeks[w - 1]?.deadline;
   if (!d) return { open: false, text: "Chưa mở", cls: "" };
   if (now <= d) { const left = d - now; return { open: true, cls: "ok", text: left < DAY ? `Còn ${Math.max(1, Math.ceil(left / HOUR))} giờ` : `Còn ${Math.ceil(left / DAY)} ngày` }; }
-  const days = Math.ceil((now - d) / DAY), pct = Math.min(100, days * state.settings.latePerDay);
+  const days = Math.ceil((now - d) / DAY), pct = Math.min(100, days * state.recv.latePerDay);
   return { open: true, cls: "late", text: `Trễ ${days} ngày · −${pct}%` };
 }
 function renderStudentStatic() {
-  const s = state.settings;
+  const s = state.recv;
   $("courseTitle").textContent = s.course || "Nộp báo cáo thực hành";
   document.querySelectorAll(".lpd").forEach(e => e.textContent = s.latePerDay);
   document.querySelectorAll(".maxmb").forEach(e => e.textContent = CONFIG.maxFileMB);
@@ -652,10 +677,10 @@ function renderStudentStatic() {
 function renderDeadlineNote() {
   const w = +$("sWeek").value, el = $("sDeadline");
   if (!w) { el.textContent = "Hiện chưa có bài nào mở để nộp."; el.className = "note"; return; }
-  const d = state.settings.weeks[w - 1].deadline, st = weekStatus(w);
+  const d = state.recv.weeks[w - 1].deadline, st = weekStatus(w);
   el.className = "note " + st.cls;
   el.innerHTML = st.cls === "late"
-    ? `Hạn nộp <b class="mono">${fmtFull(d)}</b> đã qua. Nộp bây giờ cả nhóm bị trừ <b>${Math.min(100, Math.ceil((Date.now() - d) / DAY) * state.settings.latePerDay)}%</b> điểm (mỗi ngày trễ trừ ${state.settings.latePerDay}%).`
+    ? `Hạn nộp <b class="mono">${fmtFull(d)}</b> đã qua. Nộp bây giờ cả nhóm bị trừ <b>${Math.min(100, Math.ceil((Date.now() - d) / DAY) * state.recv.latePerDay)}%</b> điểm (mỗi ngày trễ trừ ${state.recv.latePerDay}%).`
     : `Hạn nộp <b class="mono">${fmtFull(d)}</b> · ${st.text.toLowerCase()}.`;
 }
 let lastLookup = "";
@@ -674,7 +699,7 @@ async function refreshMyStatus() {
     if (lastLookup !== mssv) return;
     $("myStatus").innerHTML = who + `<p class="small" style="margin:4px 0 10px"><span class="pill acc">Nhóm ${esc(st.group)}</span> ${members.map(m => esc(plain(m.name))).join(", ")}</p><div class="chips">` +
       subs.map((s, i) => { if (!s) return `<div class="chip"><b>Bài ${i + 1}</b><span class="muted">Chưa nộp</span></div>`;
-        const ld = lateDays(s, state.settings.weeks[i].deadline);
+        const ld = lateDays(s, state.recv.weeks[i].deadline);
         return `<div class="chip done ${ld ? "lt" : ""}"><b>Bài ${i + 1}</b><span class="mono">${fmt(tsMs(s.submittedAt))}</span><span>${ld ? `Trễ ${ld} ngày` : "Đúng hạn"}</span><span class="muted">${esc(given(s.byName))} nộp</span></div>`; }).join("") + `</div>`;
   } catch (e) { $("myStatus").innerHTML = `<p class="err">Không tra cứu được: ${esc(e.message)}</p>`; }
 }
@@ -713,9 +738,9 @@ async function onSubmit(e) {
     await store.submit({ group: st.group, by: mssv, byName: st.name, week, file: chosenFile, text: ex.text }, p => $("sProg").textContent = `Đang tải lên… ${p}%`);
     lsSet("nopbai-me", { name, mssv });
     const members = await store.getGroup(st.group).catch(() => []);
-    const ld = lateDays({ submittedAt: Date.now() }, state.settings.weeks[week - 1].deadline);
+    const ld = lateDays({ submittedAt: Date.now() }, state.recv.weeks[week - 1].deadline);
     $("receipt").hidden = false;
-    $("receipt").innerHTML = `<div class="receipt"><b>Nhóm ${esc(st.group)} đã nộp ${esc(state.settings.weeks[week - 1].title)}</b><span>${members.map(m => esc(plain(m.name))).join(", ")}</span><span class="mono small">${esc(plain(st.name))} nộp lúc ${fmtFull(Date.now())} · ${ex.pages} trang · ${esc(chosenFile.name)}</span><span class="small">${ld ? `Nộp trễ ${ld} ngày, cả nhóm bị trừ ${Math.min(100, ld * state.settings.latePerDay)}% điểm.` : "Nộp đúng hạn."} Chụp màn hình này để làm bằng chứng nộp bài.</span></div>`;
+    $("receipt").innerHTML = `<div class="receipt"><b>Nhóm ${esc(st.group)} đã nộp ${esc(state.recv.weeks[week - 1].title)}</b><span>${members.map(m => esc(plain(m.name))).join(", ")}</span><span class="mono small">${esc(plain(st.name))} nộp lúc ${fmtFull(Date.now())} · ${ex.pages} trang · ${esc(chosenFile.name)}</span><span class="small">${ld ? `Nộp trễ ${ld} ngày, cả nhóm bị trừ ${Math.min(100, ld * state.recv.latePerDay)}% điểm.` : "Nộp đúng hạn."} Chụp màn hình này để làm bằng chứng nộp bài.</span></div>`;
     setFile(null); $("sFile").value = ""; $("sAgree").checked = false; $("sProg").textContent = "";
     refreshMyStatus();
   } catch (x) { err(x.user ? x.message : "Không nộp được, kiểm tra mạng rồi thử lại. (" + x.message + ")"); $("sProg").textContent = ""; }
@@ -735,7 +760,7 @@ function setRole(role, email) {
   if (isAdmin()) { loadRoster(); fillSettings(); }
   renderTeacher();
 }
-async function loadRoster() { try { state.roster = await store.getRoster(); renderTeacher(); fillRosterBox(); } catch (e) { toast("Không tải được danh sách: " + e.message); } }
+async function loadRoster() { try { state.roster = await store.getRoster(state.view); renderTeacher(); fillRosterBox(); } catch (e) { toast("Không tải được danh sách: " + e.message); } }
 function gradesMap() { return store.allGrades() || {}; }
 function subsOf(w) { return store.allSubs().filter(s => s.week === w && s.group); }
 const byLastName = (a, b) => fold(plain(a.name)).split(" ").pop().localeCompare(fold(plain(b.name)).split(" ").pop(), "vi") || fold(a.name).localeCompare(fold(b.name), "vi");
@@ -760,6 +785,9 @@ const withBonus = (w, grade, mem) => ({ ...(grade || {}), bonus: Object.fromEntr
 
 function renderTeacher() {
   if (!isAdmin()) return;
+  renderClassBar();
+  renderAllBar();
+  $("settingsArea").hidden = state.view !== state.cls;
   const all = store.allSubs().filter(s => s.group), G = gradesMap(), gl = groupsList();
   $("tSub").textContent = `${state.roster.length} sinh viên · ${gl.keys.length} nhóm · ${all.length} bài nhóm đã nộp · ${all.filter(s => scoreOf(s, G[s.id], state.settings).graded).length} bài đã chấm`;
   const tabs = Array.from({ length: N }, (_, i) => { const n = subsOf(i + 1).length; return `<button class="tab" role="tab" data-t="${i + 1}" aria-selected="${state.tab === i + 1}">Bài ${i + 1}<span class="cnt">${n}</span></button>`; }).join("")
@@ -847,12 +875,15 @@ async function bumpBonus(w, mssv, d) {
   catch (e) { toast("Không lưu được điểm cộng: " + e.message); }
 }
 
-async function checkDup(w, announce) {
+async function computeDup(w) {
   const subs = subsOf(w);
+  const items = await Promise.all(subs.map(async s => ({ id: s.id, text: state.texts[s.id] ?? (state.texts[s.id] = await store.getText(s.id)) })));
+  return (state.dup[w] = { pairs: findDuplicates(items, state.settings.dupThreshold), n: items.length });
+}
+async function checkDup(w, announce) {
   const prog = $("tProg"); if (prog) prog.textContent = "Đang so sánh bài…";
   try {
-    const items = await Promise.all(subs.map(async s => ({ id: s.id, text: state.texts[s.id] ?? (state.texts[s.id] = await store.getText(s.id)) })));
-    state.dup[w] = { pairs: findDuplicates(items, state.settings.dupThreshold), n: items.length };
+    await computeDup(w);
     if (announce) toast(state.dup[w].pairs.length ? `Có ${state.dup[w].pairs.length} cặp bài trùng, đã tô đậm.` : "Không có bài trùng.");
   } catch (e) { toast("Không kiểm tra được: " + e.message); }
   if (prog) prog.textContent = "";
@@ -926,7 +957,7 @@ async function openGrade(id) {
         <div class="f"><label>Điểm cộng riêng và điểm từng bạn</label><div id="gMem"></div></div>
         <div class="f"><label for="gN">Nhận xét</label><textarea id="gN" rows="4">${esc(g.comment || "")}</textarea></div>
         <div class="err" id="gErr" role="alert"></div>
-        <div class="actions" style="justify-content:space-between"><button class="btn danger" id="gReopen">Cho nhóm nộp lại</button><span class="row"><button class="btn" data-close>Đóng</button><button class="btn primary" id="gSave">Lưu điểm</button></span></div>
+        <div class="actions" style="justify-content:space-between">${state.view === state.cls ? `<button class="btn danger" id="gReopen">Cho nhóm nộp lại</button>` : `<span></span>`}<span class="row"><button class="btn" data-close>Đóng</button><button class="btn primary" id="gSave">Lưu điểm</button></span></div>
       </div>
     </div>`);
   const bonus = { ...withBonus(s.week, g, mem).bonus }, bonus0 = { ...bonus }; let by = g.by || "GV";
@@ -960,7 +991,7 @@ async function openGrade(id) {
       closeModal(); toast(`Đã lưu: Nhóm ${s.group} được ${num(scoreOf(s, { content: c, present: p }, S).afterLate)} điểm nhóm.`); }
     catch (e) { $("gErr").textContent = "Không lưu được: " + e.message; }
   };
-  $("gReopen").onclick = async () => {
+  if ($("gReopen")) $("gReopen").onclick = async () => {
     const b = $("gReopen");
     if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Bấm lần nữa: xoá bài và điểm để nhóm nộp lại"; return; }
     try { await store.reopen(s); delete state.texts[id]; closeModal(); toast(`Đã mở lại ${wk.title} cho Nhóm ${s.group}.`); }
@@ -1031,6 +1062,116 @@ function renderSummary() {
   $("sZipAll").onclick = () => downloadZip(Array.from({ length: N }, (_, i) => i + 1));
 }
 
+
+/* ---------- cả 8 bài một lần: Claude chấm tất cả, kiểm tra trùng tất cả ---------- */
+function setAll(patch) { state.all = { ...state.all, ...patch }; renderAllBar(); }
+function renderAllBar() {
+  if (!$("tAll")) return;
+  const subs = store.allSubs().filter(s => s.group), G = gradesMap(), a = state.all || {};
+  const todo = subs.filter(s => !scoreOf(s, G[s.id], state.settings).graded).length;
+  const cost = (todo * 1000).toLocaleString("vi-VN");
+  $("tAll").innerHTML = `<span class="small" style="font-weight:600">Cả 8 bài:</span>
+    ${a.running ? `<button class="btn danger sm" id="aStop">Dừng sau bài đang chấm</button>`
+      : `<button class="btn primary sm" id="aGrade" ${state.busy || !todo ? "disabled" : ""}>${a.confirm ? `Bấm lần nữa để chấm ${todo} bài (khoảng ${cost} đ)` : `Claude chấm tất cả bài chưa chấm (${todo})`}</button>
+         <button class="btn sm" id="aDup" ${state.busy || subs.length < 2 ? "disabled" : ""}>Kiểm tra trùng cả 8 bài</button>`}
+    <span class="progress muted">${esc(a.prog || "")}</span>`;
+  $("tAllReport").innerHTML = a.html || "";
+  if ($("aStop")) $("aStop").onclick = () => { state.stopAll = true; setAll({ prog: "Đang dừng, chờ bài đang chấm xong…" }); };
+  if ($("aDup")) $("aDup").onclick = () => dupAllWeeks();
+  if ($("aGrade")) $("aGrade").onclick = () => {
+    if (!lsGet("nopbai-apikey", "")) { toast("Chưa có khoá API Claude. Mở Cài đặt ở cuối trang để nhập."); $("setDetails").open = true; $("cKey").focus(); return; }
+    if (!state.all.confirm) { setAll({ confirm: true }); clearTimeout(setAll.t); setAll.t = setTimeout(() => setAll({ confirm: false }), 8000); return; }
+    clearTimeout(setAll.t); gradeAllWeeks();
+  };
+}
+async function dupAllWeeks(silent) {
+  state.busy = true; setAll({ prog: "Đang so sánh bài cả 8 bài…", html: silent ? state.all.html : "" });
+  const found = [], errs = [];
+  for (let w = 1; w <= N; w++) {
+    if (subsOf(w).length < 2) { delete state.dup[w]; continue; }
+    try { (await computeDup(w)).pairs.forEach(p => found.push({ w, ...p })); } catch (e) { errs.push(`Bài ${w}: ${e.message}`); }
+  }
+  state.busy = false;
+  const gn = id => "Nhóm " + ((store.allSubs().find(s => s.id === id) || {}).group || "?");
+  const html = `<div class="report"><h3>Kiểm tra trùng cả 8 bài (ngưỡng ${state.settings.dupThreshold}%)</h3>` +
+    (found.length ? `<ul>${found.map(p => `<li>Bài ${p.w}: <b>${esc(gn(p.a))}</b> và <b>${esc(gn(p.b))}</b> giống nhau ${p.pct}% phần giải thích</li>`).join("")}</ul><p class="small muted">Các nhóm này được tô đậm đỏ trong tab của từng bài.</p>`
+      : `<p class="small">Không có cặp bài nào trùng từ ${state.settings.dupThreshold}% trở lên.</p>`) +
+    (errs.length ? `<p class="err">${errs.map(esc).join("; ")}</p>` : "") + `</div>`;
+  setAll({ prog: "", html: silent ? (state.all.html || "") + html : html });
+  renderTeacher();
+  return found;
+}
+async function gradeAllWeeks() {
+  const G = gradesMap();
+  const todo = store.allSubs().filter(s => s.group && !scoreOf(s, G[s.id], state.settings).graded)
+    .sort((a, b) => a.week - b.week || a.group.localeCompare(b.group, "vi", { numeric: true }));
+  state.busy = true; state.stopAll = false; setAll({ confirm: false, running: true, html: "" });
+  const errors = [], done = [];
+  for (let i = 0; i < todo.length; i++) {
+    if (state.stopAll) break;
+    const s = todo[i]; setAll({ prog: `Claude đang chấm ${i + 1}/${todo.length}: Bài ${s.week} – Nhóm ${s.group}…` });
+    try { const r = await claudeGrade(s, state.settings); const old = gradesMap()[s.id] || {};
+      await store.saveGrade(s.id, { content: r.content, present: r.present, bonus: bonusMap(old), comment: r.comment, by: "Claude", at: Date.now() }); done.push(s); }
+    catch (e) { errors.push(`Bài ${s.week} – Nhóm ${s.group}: ${e.message}`); if (/khoá API|401|invalid x-api-key|Không gọi được|credit/i.test(e.message)) break; }
+  }
+  state.busy = false;
+  const G2 = gradesMap(), weeks = [...new Set(done.map(s => s.week))];
+  const html = `<div class="report"><h3>Claude đã chấm ${done.length}/${todo.length} bài${state.stopAll ? " (thầy đã dừng)" : ""}</h3>` +
+    (weeks.length ? `<ul>${weeks.map(w => `<li><b>Bài ${w}</b>: ${done.filter(s => s.week === w).map(s => { const sc = scoreOf(s, G2[s.id], state.settings); return `Nhóm ${esc(s.group)} <span class="mono">${sc.graded ? num(sc.afterLate) : "?"}</span>${sc.pct ? ` (trễ −${sc.pct}%)` : ""}`; }).join(" · ")}</li>`).join("")}</ul>
+      <p class="small muted">Đây là điểm nhóm (chưa cộng điểm cộng riêng). Thầy bấm Chấm ở từng nhóm để xem nhận xét và sửa điểm; tab Bảng điểm có điểm từng bạn.</p>` : "") +
+    (errors.length ? `<p class="err">Không chấm được ${errors.length} bài: ${errors.map(esc).join("; ")}</p>` : "") + `</div>`;
+  setAll({ running: false, prog: "", html });
+  state.stopAll = false;
+  await dupAllWeeks(true);
+  toast(`Đã chấm ${done.length} bài.`);
+}
+
+/* ---------- nhiều lớp: lớp đang nhận bài và lớp đã lưu ---------- */
+function renderClassBar() {
+  const cl = classesOf(state.recv), old = state.view !== state.cls;
+  $("tClass").innerHTML = `<label for="tView" class="small" style="font-weight:600">Lớp</label>
+    <select id="tView" class="btn sm" style="max-width:100%">${cl.map(c => `<option value="${esc(c.id)}" ${c.id === state.view ? "selected" : ""}>${esc(c.name)}${c.id === state.cls ? " · đang nhận bài" : " · đã lưu"}</option>`).join("")}</select>
+    ${old ? `<span class="pill late">Lớp đã lưu: xem, chấm, tải bài và bảng điểm; sinh viên không nộp vào lớp này nữa</span>`
+          : `<button class="btn sm" id="tNewClass">Bắt đầu lớp mới…</button>`}`;
+  $("tView").onchange = e => switchView(e.target.value);
+  if ($("tNewClass")) $("tNewClass").onclick = openNewClass;
+}
+async function switchView(c) {
+  state.view = c; state.dup = {}; state.texts = {}; state.report = null; state.tab = 1; state.all = {};
+  if (c === state.cls) state.settings = state.recv;
+  else { const a = await store.getArch(c).catch(() => null); state.settings = { ...DEFAULT_SETTINGS(), ...(a || {}), course: (classesOf(state.recv).find(x => x.id === c) || {}).name || (a && a.course) || "Lớp đã lưu" }; }
+  try { state.roster = await store.getRoster(c); } catch (e) { state.roster = []; toast("Không tải được danh sách: " + e.message); }
+  renderTeacher(); fillSettings();
+}
+function openNewClass() {
+  openModal(`
+    <div class="modal-head"><h2>Bắt đầu lớp mới</h2><button class="x" aria-label="Đóng">×</button></div>
+    <p class="small">Lớp hiện tại <b>${esc(state.recv.course)}</b> được lưu lại đầy đủ: danh sách, bài nộp, file PDF, điểm và điểm cộng. Thầy vẫn mở lại được ở ô <b>Lớp</b> phía trên bảng chấm. Từ lúc tạo lớp mới, sinh viên chỉ nộp được vào lớp mới.</p>
+    <div class="f"><label for="nName">Tên lớp mới (hiện ở đầu trang nộp bài)</label><input id="nName" placeholder="VD: Thí nghiệm hóa vô cơ – Nhóm 02 – HK2 2026-2027"></div>
+    <label class="check"><input type="checkbox" id="nKeep" checked><span>Giữ tên 8 bài và yêu cầu chấm như lớp cũ (hạn nộp để trống để thầy đặt lại)</span></label>
+    <p class="small muted">Tạo xong, thầy mở Cài đặt: dán danh sách lớp mới (có cột Nhóm) và đặt hạn nộp.</p>
+    <div class="err" id="nErr" role="alert"></div>
+    <div class="actions"><button class="btn" data-close>Huỷ</button><button class="btn primary" id="nGo">Lưu lớp cũ và tạo lớp mới</button></div>`);
+  $("nGo").onclick = async () => {
+    const name = clean($("nName").value);
+    if (!name) { $("nErr").textContent = "Nhập tên lớp mới."; return; }
+    if (classesOf(state.recv).some(c => c.name === name)) { $("nErr").textContent = "Đã có lớp trùng tên này, hãy đặt tên khác."; return; }
+    const oldS = state.recv, id = newClassId(), { classes, classId, ...snap } = oldS;
+    $("nGo").disabled = true;
+    try {
+      await store.saveArch(oldS.classId || "", snap);
+      const S = { ...DEFAULT_SETTINGS(), latePerDay: oldS.latePerDay, cap: oldS.cap, dupThreshold: oldS.dupThreshold, course: name, classId: id,
+        classes: [...classesOf(oldS), { id, name }],
+        weeks: $("nKeep").checked ? oldS.weeks.map(w => ({ ...w, deadline: null })) : DEFAULT_SETTINGS().weeks };
+      await store.saveSettings(S);
+      state.recv = S; state.cls = id;
+      closeModal(); renderStudentStatic(); await switchView(id);
+      $("setDetails").open = true;
+      toast("Đã lưu lớp cũ và tạo lớp mới. Hãy dán danh sách và đặt hạn nộp.");
+    } catch (e) { $("nErr").textContent = "Không tạo được: " + e.message; $("nGo").disabled = false; }
+  };
+}
+
 /* ---------- cài đặt ---------- */
 function rosterSummary(list) {
   const gs = new Set(list.map(r => r.group).filter(Boolean)), noG = list.filter(r => !r.group);
@@ -1060,7 +1201,8 @@ $("cSave").onclick = async () => {
   lsSet("nopbai-apikey", $("cKey").value.trim()); lsSet("nopbai-model", clean($("cModel").value) || "claude-sonnet-5-5");
   const p = parseRoster($("cRoster").value);
   try {
-    await store.saveSettings(S); state.settings = S;
+    S.classId = state.cls; S.classes = classesOf(state.recv).map(c => c.id === state.cls ? { ...c, name: S.course } : c);
+    await store.saveSettings(S); state.settings = S; state.recv = S;
     const sig = l => l.map(r => [r.mssv, r.name, r.lop || "", r.group || ""].join("|")).sort().join("\n");
     if (sig(p.list) !== sig(state.roster)) { if (!p.list.length) throw new Error("Danh sách sinh viên trống, chưa lưu danh sách."); await store.setRoster(p.list); state.roster = p.list; }
     state.dup = {}; renderStudentStatic(); renderTeacher(); fillSettings(); toast("Đã lưu cài đặt.");
@@ -1083,10 +1225,12 @@ renderStudentStatic();
   try {
     await store.init();
     $("demoBanner").hidden = store !== Demo;
-    state.settings = await store.getSettings();
+    state.recv = state.settings = await store.getSettings();
+    state.cls = state.view = state.recv.classId || "";
     renderStudentStatic();
+    if (isAdmin()) loadRoster();
     if (me.mssv) refreshMyStatus();
-    store.subscribe(() => { if (store === Demo) { state.settings = Demo.read().settings; } renderTeacher(); });
+    store.subscribe(() => { if (store === Demo) { state.recv = Demo.read().settings; if (state.view === state.cls) state.settings = state.recv; } renderTeacher(); });
   } catch (e) { toast(e.message); }
 })();
 setInterval(() => { renderStudentStatic(); }, 5 * 60000);
